@@ -590,9 +590,14 @@
           <h3 style="margin-top: 0;">Xodim qo'shish</h3>
           <label for="staffName">F.I.Sh.</label>
           <input id="staffName" placeholder="Dilshod aka">
-          <input id="staffUsername" type="hidden">
+          <label for="staffUsername">Xodim logini</label>
+          <input id="staffUsername" autocomplete="off" autocapitalize="none" spellcheck="false" required>
 
-          <input id="staffPassword" type="hidden">
+          <label for="staffPassword">Xodim paroli</label>
+          <input id="staffPassword" type="password" autocomplete="new-password" minlength="4" required>
+
+          <label for="staffPin">Kirish havolasi uchun PIN</label>
+          <input id="staffPin" type="password" inputmode="numeric" pattern="[0-9]{4,6}" minlength="4" maxlength="6" autocomplete="new-password" required>
 
           <label for="staffRole">Lavozim</label>
           <select id="staffRole" style="width: 100%; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line); background: #fff; margin: 8px 0 14px; font: inherit;">
@@ -929,6 +934,7 @@
           <strong>${window.escapeHtml(entry.fullName)}</strong>
 
           <div>Lavozim: ${window.escapeHtml(roleLabel)}</div>
+          <div>Login: ${window.escapeHtml(entry.username)} · ${entry.hasPin ? "PIN o'rnatilgan" : "PIN o'rnatilmagan"}</div>
           <div style="margin-top: 6px;">Ko'ra oladigan sahifalar: ${window.escapeHtml(permissionSummary(effectivePermissions))}</div>
           <div class="tx-actions">
             <select data-link-permission aria-label="Kirish havolasi uchun ruxsat" ${effectivePermissions.length ? "" : "disabled"}>
@@ -1360,14 +1366,22 @@
       try {
         const staffName = document.getElementById("staffName").value.trim();
         if (!staffName) throw new Error("Xodim ismini kiriting");
-        const username = "staff_" + Date.now().toString().slice(-4) + Math.floor(Math.random() * 100);
-        const password = Math.random().toString(36).slice(-8);
+        const usernameInput = document.getElementById("staffUsername");
+        const passwordInput = document.getElementById("staffPassword");
+        const pinInput = document.getElementById("staffPin");
+        const username = usernameInput.value.trim();
+        const password = passwordInput.value.trim();
+        const pin = pinInput.value.trim();
+        if (!username) throw new Error("Xodim loginini kiriting");
+        if (password.length < 4) throw new Error("Parol kamida 4 ta belgidan iborat bo'lishi kerak");
+        if (!/^[0-9]{4,6}$/.test(pin)) throw new Error("PIN 4–6 ta raqamdan iborat bo'lishi kerak");
         const data = await apiFetch("/api/warehouse/staff", {
           method: "POST",
           body: JSON.stringify({
             fullName: staffName,
-            username: username,
-            password: password,
+            username,
+            password,
+            pin,
             role: staffRoleEl.value.trim().toLowerCase(),
             permissions: readPermissions(createPermissionsEl, "staff-create-permission"),
           }),
@@ -1375,7 +1389,9 @@
         renderStaff(data.allStaff || []);
         setLocalStatus("staffStatus", "Xodim saqlandi. Qaysi sahifalarni ko'rishini admin belgiladi.");
         document.getElementById("staffName").value = "";
-
+        usernameInput.value = "";
+        passwordInput.value = "";
+        pinInput.value = "";
 
         staffRoleEl.value = "seller";
         applyRoleDefaults();
