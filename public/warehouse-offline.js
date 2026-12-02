@@ -77,6 +77,13 @@ window.warehouseOfflineQueue = {
       headersObj['x-warehouse-access'] = accessToken;
     }
 
+    if (options.idempotencyKey && !headersObj['idempotency-key']) {
+      headersObj['idempotency-key'] = options.idempotencyKey;
+    }
+    if (typeof options.body === 'string' && !headersObj['content-type']) {
+      headersObj['content-type'] = 'application/json';
+    }
+
     const serializedBody = await serializeBody(options.body);
 
     const record = {
@@ -94,11 +101,11 @@ window.warehouseOfflineQueue = {
       const tx = db.transaction(STORE_NAME, 'readwrite');
       const store = tx.objectStore(STORE_NAME);
       const req = store.add(record);
-      req.onsuccess = () => {
+      tx.oncomplete = () => {
         window.dispatchEvent(new CustomEvent('warehouse-offline-saved'));
         resolve(req.result);
       };
-      req.onerror = () => reject(req.error);
+      tx.onabort = () => reject(tx.error || req.error || new Error("Oflayn yozuv saqlanmadi"));
     });
   },
 
@@ -232,35 +239,37 @@ window.warehouseOfflineQueue = {
   async syncPendingRequests() {
     if (!navigator.onLine || this.isSyncing) return;
     
-    const pending = await this.getPendingRequests();
-    if (pending.length === 0) return;
-
     this.isSyncing = true;
-    window.dispatchEvent(new CustomEvent('warehouse-sync-start', { detail: { count: pending.length } }));
-
+    let pending = [];
     let successCount = 0;
     try {
+      pending = (await this.getPendingRequests()).filter((entry) => entry.status !== 'rejected');
+      if (pending.length === 0) return;
+      window.dispatchEvent(new CustomEvent('warehouse-sync-start', { detail: { count: pending.length } }));
       for (const req of pending) {
         try {
           const body = deserializeBody(req.bodyData);
           const fetchOptions = {
             method: req.method,
             headers: req.headers,
-            body: body
+            body,
+            redirect: 'manual',
+            signal: AbortSignal.timeout(15000),
           };
           const response = await fetch(req.url, fetchOptions);
-          if (response.ok || response.status === 400 || response.status === 403 || response.status === 404 || response.status === 409 || response.status === 422) {
+          if (response.ok) {
             await this.removeRequest(req.id);
             successCount++;
-          } else if (response.status === 401) {
-            break;
           } else {
+            const needsLogin = response.status === 401 || response.type === 'opaqueredirect';
+            const rejected = [400, 403, 404, 409, 422].includes(response.status);
             await this.updateRequest(req.id, {
               attempts: Number(req.attempts || 0) + 1,
-              lastError: `HTTP ${response.status}`,
+              lastError: needsLogin ? 'Kirish talab qilinadi' : `HTTP ${response.status}`,
               lastAttemptAt: Date.now(),
-              status: 'retrying',
+              status: rejected ? 'rejected' : 'retrying',
             });
+            if (!rejected) break;
           }
         } catch (err) {
           await this.updateRequest(req.id, {
@@ -306,8 +315,11 @@ document.addEventListener('DOMContentLoaded', () => {
         if (pending.length > 0) {
           container.style.display = 'block';
           container.style.background = '#9a6700';
-          container.textContent = `Sinxronizatsiya qilinmoqda... (${pending.length} ta kutilmoqda)`;
-          window.warehouseOfflineQueue.syncPendingRequests();
+          const rejected = pending.filter((entry) => entry.status === 'rejected').length;
+          const waiting = pending.length - rejected;
+          container.textContent = rejected
+            ? `${rejected} ta yozuv server tomonidan rad etildi va brauzerda saqlandi. ${waiting} ta yozuv kutilmoqda.`
+            : `${waiting} ta yozuv server tasdig'ini kutmoqda.`;
         } else {
           container.style.display = 'none';
         }
@@ -321,6 +333,7 @@ document.addEventListener('DOMContentLoaded', () => {
   window.addEventListener('warehouse-offline-saved', updateIndicator);
   
   updateIndicator();
+  window.warehouseOfflineQueue.syncPendingRequests();
   window.warehouseOfflineQueue.purgeExpiredCache().catch(() => {});
   setInterval(() => {
     if (navigator.onLine) {
