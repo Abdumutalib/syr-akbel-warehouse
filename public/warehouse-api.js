@@ -140,6 +140,17 @@ window.warehouseApi = {
       }
     }
 
+    const queueWrite = async () => {
+      await window.warehouseOfflineQueue.addRequest(
+        normalizedUrl,
+        { ...options, headers: requestHeaders },
+        authHeaderValue,
+        accessToken,
+      );
+      return { success: true, offline: true, message: 'Oflayn saqlandi' };
+    };
+    const canQueueWrite = !['GET', 'HEAD', 'OPTIONS'].includes(requestMethod) && window.warehouseOfflineQueue;
+
     const requestRunner = async () => {
       while (retries <= maxRetries) {
         try {
@@ -174,14 +185,14 @@ window.warehouseApi = {
               return cloneJsonValue(cached);
             }
           }
-          if (options && options.method && options.method !== 'GET') {
-            if (window.warehouseOfflineQueue) {
-              await window.warehouseOfflineQueue.addRequest(normalizedUrl, options, authHeaderValue, accessToken);
-              return { success: true, offline: true, message: 'Oflayn saqlandi' };
-            }
-          }
+          if (canQueueWrite) return queueWrite();
           throw err;
         }
+      }
+
+      const isSale = requestMethod === 'POST' && normalizedUrl === '/warehouse/api/warehouse/seller-sale';
+      if (canQueueWrite && isSale && [502, 503, 504].includes(response.status)) {
+        return queueWrite();
       }
 
       let data = {};
