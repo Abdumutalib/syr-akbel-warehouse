@@ -744,6 +744,81 @@ describe("warehouse auth gate", () => {
     assert.equal(server.getStderr(), "");
   });
 
+  test("admin-created seller and accountant links enforce PIN, page scope, and revocation", async () => {
+    const server = await startServer();
+    const base = `http://127.0.0.1:${server.port}`;
+    const staffApi = "/warehouse/api/warehouse/staff";
+    const loginForm = (fields) => fetch(base + "/warehouse-register", {
+      method: "POST",
+      redirect: "manual",
+      body: new URLSearchParams(fields),
+    });
+    const admin = await loginForm({ username: "admin1", password: "adminpass1" });
+    const adminCookie = (admin.headers.get("set-cookie") || "").split(";")[0];
+    assert.equal(admin.status, 302);
+    assert.match(adminCookie, /^warehouse-site=/);
+
+    const adminRequest = (route, method, body) => fetch(base + route, {
+      method,
+      headers: { Cookie: adminCookie, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+
+    const staffCases = [
+      { role: "seller", permission: "seller", page: "/warehouse/seller", denied: "/warehouse/admin/cash" },
+      { role: "accountant", permission: "cash", page: "/warehouse/admin/cash", denied: "/warehouse/admin/transfer" },
+    ];
+    for (const { role, permission, page, denied } of staffCases) {
+      const pin = "0586";
+      const details = {
+        fullName: `Release test ${role}`,
+        username: `release-test-${role}`,
+        password: "fixture-password",
+        role,
+        permissions: [permission],
+      };
+      const invalid = await adminRequest(staffApi, "POST", { ...details, pin: "bad-pin" });
+      assert.equal(invalid.status, 400);
+      const created = await adminRequest(staffApi, "POST", { ...details, pin });
+      assert.equal(created.status, 201);
+      const { staff } = await created.json();
+      assert.equal(staff.username, details.username);
+      assert.equal(staff.hasPin, true);
+
+      const linksPath = `${staffApi}/${staff.id}/access-links`;
+      const linked = await adminRequest(linksPath, "POST", { permission });
+      assert.equal(linked.status, 201);
+      const { link } = await linked.json();
+      const entry = await fetch(`${base}${page}?access=${encodeURIComponent(link.token)}`, { redirect: "manual" });
+      assert.equal(entry.status, 302);
+      assert.equal(new URL(entry.headers.get("location"), base).searchParams.get("error"), "pin_required");
+
+      const rejected = await loginForm({ access: link.token, pin: "8475", next: page });
+      assert.equal(rejected.status, 302);
+      assert.equal(new URL(rejected.headers.get("location"), base).searchParams.get("error"), "pin_invalid");
+      assert.equal(rejected.headers.get("set-cookie"), null);
+
+      const session = await loginForm({ access: link.token, pin, next: page });
+      assert.equal(session.status, 302);
+      assert.equal(session.headers.get("location"), page);
+      const staffCookie = (session.headers.get("set-cookie") || "").split(";")[0];
+      assert.match(staffCookie, /^warehouse-staff-link=/);
+      const staffPage = (route) => fetch(base + route, {
+        redirect: "manual",
+        headers: { Cookie: staffCookie },
+      });
+      assert.equal((await staffPage(page)).status, 200);
+      const forbidden = await staffPage(denied);
+      assert.ok([302, 401, 403].includes(forbidden.status), `${role}: unexpected ${forbidden.status} for ${denied}`);
+
+      const revoked = await adminRequest(`${linksPath}/${link.id}`, "DELETE");
+      assert.equal(revoked.status, 200);
+      const stale = await staffPage(page);
+      assert.equal(stale.status, 302);
+      assert.equal(new URL(stale.headers.get("location"), base).searchParams.get("error"), "link_revoked");
+    }
+  });
+
   test("blocks route access until a staff PIN is verified", async () => {
     let token = "";
     const server = await startServer({
