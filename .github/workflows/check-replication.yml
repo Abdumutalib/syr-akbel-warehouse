@@ -27,7 +27,17 @@ jobs:
           ssh -T -i "$tmp/key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/known_hosts" -p "$port" "$DEPLOY_USER@$DEPLOY_HOST" bash -s <<'REMOTE'
           set -eu
           if ! command -v psql >/dev/null; then
-            echo "Local psql client unavailable"
+            echo "WAREHOUSE_CHECK: local psql unavailable"
+            if command -v ss >/dev/null && ss -H -ltn 'sport = :5432' | grep -q .; then
+              echo "WAREHOUSE_CHECK: TCP 5432 listener present"
+            else
+              echo "WAREHOUSE_CHECK: no TCP 5432 listener"
+            fi
+            if command -v systemctl >/dev/null && systemctl list-units --type=service --state=running --no-pager --no-legend | grep -qi postgresql; then
+              echo "WAREHOUSE_CHECK: PostgreSQL system service running"
+            else
+              echo "WAREHOUSE_CHECK: no running PostgreSQL system service detected"
+            fi
             exit 0
           fi
           if output=$(sudo -n -u postgres psql -X -Atc "SELECT CASE WHEN pg_is_in_recovery() THEN 'standby' ELSE 'primary' END, (SELECT count(*) FROM pg_stat_replication), (SELECT count(*) FROM pg_stat_replication WHERE sync_state IN ('sync','quorum'));" 2>/dev/null); then
