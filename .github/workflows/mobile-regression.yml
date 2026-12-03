@@ -1,0 +1,111 @@
+name: AKBEL low-end mobile regression
+on:
+  push:
+    branches: [qa/akbel-low-end-mobile]
+permissions:
+  contents: read
+jobs:
+  mobile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: npm ci
+      - run: |
+          npm install --prefix "$RUNNER_TEMP/akbel-browser" playwright@1.56.1
+          "$RUNNER_TEMP/akbel-browser/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Measure and verify mobile offline sales in Chromium
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { spawn } from 'node:child_process';
+          import { mkdtemp, rm } from 'node:fs/promises';
+          import { tmpdir } from 'node:os';
+          import { join } from 'node:path';
+          import { createRequire } from 'node:module';
+          import { setTimeout as delay } from 'node:timers/promises';
+          import { createStaffAccount, createStaffAccessLink, loadWarehouseState, saveWarehouseState, seedWarehouseStock, upsertCustomer } from './lib/warehouse-bot.mjs';
+          const require = createRequire(import.meta.url);
+          const { chromium } = require(join(process.env.RUNNER_TEMP, 'akbel-browser/node_modules/playwright'));
+          const fixtureDir = await mkdtemp(join(tmpdir(), 'akbel-mobile-'));
+          const stateFile = join(fixtureDir, 'warehouse.json');
+          const state = loadWarehouseState(stateFile);
+          seedWarehouseStock(state, 100);
+          const customer = upsertCustomer(state, { fullName: 'Mobile fixture customer' });
+          const roles = [
+            { name: 'seller', permissions: ['seller', 'customers', 'write_cash_sale'], scope: 'all', route: '/warehouse/seller/sale/cash' },
+            { name: 'accountant', permissions: ['cash'], scope: 'cash', route: '/warehouse/admin/cash' },
+          ];
+          for (const role of roles) {
+            const staff = createStaffAccount(state, { fullName: role.name, username: 'qa-'+role.name, password: 'fixture-password', pin: '0586', role: role.name, permissions: role.permissions });
+            role.token = createStaffAccessLink(state, staff.id, role.scope).token;
+          }
+          saveWarehouseState(stateFile, state);
+          const base = 'http://127.0.0.1:8787';
+          const server = spawn(process.execPath, ['server.mjs'], {
+            env: { ...process.env, PORT: '8787', WAREHOUSE_BIND_HOST: '127.0.0.1', WAREHOUSE_LOAD_ENV_FILE: 'false', WAREHOUSE_STATE_FILE: stateFile },
+            stdio: 'inherit',
+          });
+          let browser;
+          try {
+            for (let i = 0; i < 60; i++) {
+              const ready = await fetch(base + '/healthz').then(r => r.ok).catch(() => false);
+              if (ready) break;
+              if (i === 59) throw Error('Fixture server did not start');
+              await delay(200);
+            }
+            browser = await chromium.launch();
+            for (const role of roles) {
+              const context = await browser.newContext({ viewport: { width: 360, height: 640 }, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
+              const login = await context.request.post(base + '/warehouse-register', { form: { access: role.token, pin: '0586', next: role.route }, maxRedirects: 0 });
+              assert.equal(login.status(), 302);
+              assert.equal(login.headers().location, role.route);
+              const page = await context.newPage();
+              const cdp = await context.newCDPSession(page);
+              await cdp.send('Emulation.setCPUThrottlingRate', { rate: 6 });
+              await cdp.send('Network.enable');
+              await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 180, downloadThroughput: 200000, uploadThroughput: 90000, connectionType: 'cellular3g' });
+              const response = await page.goto(base + role.route, { waitUntil: 'load' });
+              assert.equal(response.status(), 200);
+              await page.waitForFunction(() => window.warehouseApi && window.warehouseOfflineQueue);
+              const metrics = await page.evaluate(() => {
+                const nav = performance.getEntriesByType('navigation')[0];
+                const loads = [nav, ...performance.getEntriesByType('resource')];
+                return {
+                  viewport: innerWidth, contentWidth: document.documentElement.scrollWidth,
+                  domMs: Math.round(nav.domContentLoadedEventEnd),
+                  loadMs: Math.round(nav.loadEventEnd),
+                  bytes: loads.reduce((sum, entry) => sum + entry.transferSize, 0),
+                  requests: loads.length,
+                };
+              });
+              console.log('AKBEL_MOBILE', role.name, JSON.stringify(metrics));
+              assert.ok(metrics.contentWidth <= metrics.viewport + 2, role.name + ' has a horizontal overflow');
+              if (role.name === 'seller') {
+                await context.setOffline(true);
+                const result = await page.evaluate(async ({ token, userId }) => window.warehouseApi.fetch('/api/warehouse/seller-sale', {
+                  method: 'POST',
+                  body: JSON.stringify({ userId, transactionDate: '2026-12-03', amountKg: 2, priceType: 'cash' }),
+                }, '', token), { token: role.token, userId: customer.id });
+                assert.equal(result.offline, true);
+                assert.equal(await page.evaluate(async () => (await window.warehouseOfflineQueue.getPendingRequests()).length), 1);
+                assert.equal(loadWarehouseState(stateFile).warehouse.currentStockKg, 100);
+                await context.setOffline(false);
+                await page.waitForFunction(async () => (await window.warehouseOfflineQueue.getPendingRequests()).length === 0, { timeout: 30000 });
+                assert.equal(loadWarehouseState(stateFile).warehouse.currentStockKg, 98);
+                await page.evaluate(() => window.warehouseOfflineQueue.syncPendingRequests());
+                assert.equal(loadWarehouseState(stateFile).warehouse.currentStockKg, 98);
+                console.log('AKBEL_OFFLINE: saved on device, automatically sent on reconnect, stock changed once');
+              }
+              await context.close();
+            }
+          } finally {
+            await browser?.close();
+            server.kill();
+            await rm(fixtureDir, { recursive: true, force: true });
+          }
+          JS
