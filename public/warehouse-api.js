@@ -190,8 +190,9 @@ window.warehouseApi = {
         }
       }
 
-      const isSale = requestMethod === 'POST' && normalizedUrl === '/warehouse/api/warehouse/seller-sale';
-      if (canQueueWrite && isSale && [502, 503, 504].includes(response.status)) {
+      const isOfflineTransaction = requestMethod === 'POST' &&
+        /^\/warehouse\/api\/warehouse\/(seller-sale|customer-payment|customer-return)$/.test(normalizedUrl);
+      if (canQueueWrite && isOfflineTransaction && [502, 503, 504].includes(response.status)) {
         return queueWrite();
       }
 
