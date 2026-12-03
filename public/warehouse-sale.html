@@ -1287,39 +1287,34 @@
 
     function preparePhotoEntry(file) {
       return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = (e) => {
-          const img = new Image();
-          img.onload = () => {
+        const source = URL.createObjectURL(file);
+        const image = new Image();
+        image.onload = () => {
+          try {
+            const scale = Math.min(1, 1200 / Math.max(image.naturalWidth, image.naturalHeight));
             const canvas = document.createElement('canvas');
-            let width = img.width;
-            let height = img.height;
-            const max = 1200;
-            if (width > max || height > max) {
-              if (width > height) {
-                height *= max / width;
-                width = max;
-              } else {
-                width *= max / height;
-                height = max;
-              }
-            }
-            canvas.width = width;
-            canvas.height = height;
-            const ctx = canvas.getContext('2d');
-            ctx.drawImage(img, 0, 0, width, height);
+            canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+            canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+            const context = canvas.getContext('2d');
+            if (!context) throw new Error("Rasmni tayyorlab bo'lmadi");
+            context.drawImage(image, 0, 0, canvas.width, canvas.height);
             resolve({
               dataUrl: canvas.toDataURL('image/jpeg', 0.8),
               mimeType: 'image/jpeg',
               originalName: file.name,
               id: Math.random().toString(36).slice(2, 9),
             });
-          };
-          img.onerror = reject;
-          img.src = e.target.result;
+          } catch (error) {
+            reject(error);
+          } finally {
+            URL.revokeObjectURL(source);
+          }
         };
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
+        image.onerror = () => {
+          URL.revokeObjectURL(source);
+          reject(new Error("Rasmni ochib bo'lmadi"));
+        };
+        image.src = source;
       });
     }
 
