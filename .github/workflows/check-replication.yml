@@ -1,0 +1,42 @@
+name: Read-only warehouse database check
+on:
+  push:
+    branches: [ops/check-akbel-replication]
+    paths: ['.github/workflows/check-replication.yml']
+permissions: {}
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+      DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
+      DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+      DEPLOY_SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
+    steps:
+      - name: Inspect PostgreSQL role and replication
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          printf '%s\n' "$DEPLOY_SSH_PRIVATE_KEY" > "$tmp/key"
+          port="${DEPLOY_PORT:-22}"
+          ssh-keyscan -T 10 -p "$port" "$DEPLOY_HOST" > "$tmp/known_hosts" 2>/dev/null
+          ssh -T -i "$tmp/key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/known_hosts" -p "$port" "$DEPLOY_USER@$DEPLOY_HOST" bash -s <<'REMOTE'
+          set -eu
+          if ! command -v psql >/dev/null; then
+            echo "Local psql client unavailable"
+            exit 0
+          fi
+          if output=$(sudo -n -u postgres psql -X -Atc "SELECT CASE WHEN pg_is_in_recovery() THEN 'standby' ELSE 'primary' END, (SELECT count(*) FROM pg_stat_replication), (SELECT count(*) FROM pg_stat_replication WHERE sync_state IN ('sync','quorum'));" 2>/dev/null); then
+            if [[ "$output" =~ ^(primary|standby)\|[0-9]+\|[0-9]+$ ]]; then
+              echo "PostgreSQL role | connected replicas | synchronous replicas: $output"
+            else
+              echo "PostgreSQL returned an unexpected result"
+            fi
+          else
+            echo "Local PostgreSQL inspection unavailable for the deploy account"
+          fi
+          REMOTE
