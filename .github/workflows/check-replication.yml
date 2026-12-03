@@ -41,6 +41,24 @@ jobs:
             systemctl list-units --type=service --state=running --no-pager --no-legend |
               awk '$1 ~ /^(syr-akbel|akbel|warehouse|postgresql|docker|podman|cloudflared|nginx)[a-zA-Z0-9_.@-]*\.service$/ {print "WAREHOUSE_CHECK: active " $1}'
           fi
+          if command -v docker >/dev/null; then
+            if overview=$(docker ps --format '{{.ID}} {{.Image}}' 2>/dev/null); then
+              containers=$(printf '%s\n' "$overview" | awk 'tolower($2) ~ /postgres|timescale|postgis/ { print $1 }')
+              count=$(printf '%s\n' "$containers" | awk 'NF {n++} END {print n+0}')
+              echo "WAREHOUSE_CHECK: PostgreSQL-family containers: $count"
+              if [ "$count" -eq 1 ]; then
+                if result=$(docker exec --user postgres "$containers" psql -X -U postgres -d postgres -Atc "SELECT CASE WHEN pg_is_in_recovery() THEN 'standby' ELSE 'primary' END, (SELECT count(*) FROM pg_stat_replication), (SELECT count(*) FROM pg_stat_replication WHERE sync_state IN ('sync','quorum'));" 2>/dev/null); then
+                  if [[ "$result" =~ ^(primary|standby)\|[0-9]+\|[0-9]+$ ]]; then
+                    echo "WAREHOUSE_CHECK: container database role | replicas | synchronous replicas: $result"
+                  fi
+                else
+                  echo "WAREHOUSE_CHECK: container refused the local PostgreSQL inspection"
+                fi
+              fi
+            else
+              echo "WAREHOUSE_CHECK: deploy account cannot inspect Docker"
+            fi
+          fi
           if ! command -v psql >/dev/null; then
             echo "WAREHOUSE_CHECK: local psql unavailable"
             if command -v ss >/dev/null && ss -H -ltn 'sport = :5432' | grep -q .; then
