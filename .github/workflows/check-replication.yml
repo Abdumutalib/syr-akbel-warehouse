@@ -11,6 +11,7 @@ jobs:
     env:
       DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
       DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
+      DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
       DEPLOY_USER: ${{ vars.DEPLOY_USER }}
       DEPLOY_SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
     steps:
@@ -24,8 +25,22 @@ jobs:
           printf '%s\n' "$DEPLOY_SSH_PRIVATE_KEY" > "$tmp/key"
           port="${DEPLOY_PORT:-22}"
           ssh-keyscan -T 10 -p "$port" "$DEPLOY_HOST" > "$tmp/known_hosts" 2>/dev/null
-          ssh -T -i "$tmp/key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/known_hosts" -p "$port" "$DEPLOY_USER@$DEPLOY_HOST" bash -s <<'REMOTE'
+          ssh -T -i "$tmp/key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/known_hosts" -p "$port" "$DEPLOY_USER@$DEPLOY_HOST" bash -s -- "$(printf '%q' "$DEPLOY_PATH")" <<'REMOTE'
           set -eu
+          if test -f "$1/current/data/warehouse.json"; then
+            echo "WAREHOUSE_CHECK: release has a warehouse state file"
+          else
+            echo "WAREHOUSE_CHECK: release state file absent"
+          fi
+          if test -f "$1/shared/data/warehouse.json"; then
+            echo "WAREHOUSE_CHECK: shared warehouse state file present"
+          else
+            echo "WAREHOUSE_CHECK: shared warehouse state file absent at default path"
+          fi
+          if command -v systemctl >/dev/null; then
+            systemctl list-units --type=service --state=running --no-pager --no-legend |
+              awk '$1 ~ /^(syr-akbel|akbel|warehouse|postgresql|docker|podman|cloudflared|nginx)[a-zA-Z0-9_.@-]*\.service$/ {print "WAREHOUSE_CHECK: active " $1}'
+          fi
           if ! command -v psql >/dev/null; then
             echo "WAREHOUSE_CHECK: local psql unavailable"
             if command -v ss >/dev/null && ss -H -ltn 'sport = :5432' | grep -q .; then
