@@ -1,4 +1,4 @@
-const CACHE_NAME = 'akbel-cache-login-permissions-20261017';
+const CACHE_NAME = 'akbel-cache-offline-status-20261203';
 const MAX_CACHE_ITEMS = 120;
 const CORE_ASSETS = [
   '/warehouse/assets/warehouse-api.js?v=audit-fixes',
@@ -25,7 +25,7 @@ self.addEventListener('activate', event => {
   event.waitUntil(
     caches.keys().then(keys => Promise.all(
       keys.map(key => {
-        if (key !== CACHE_NAME) {
+        if (key.startsWith('akbel-cache-') && key !== CACHE_NAME) {
           return caches.delete(key);
         }
       })
