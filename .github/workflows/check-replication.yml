@@ -47,7 +47,7 @@ jobs:
               count=$(printf '%s\n' "$containers" | awk 'NF {n++} END {print n+0}')
               echo "WAREHOUSE_CHECK: PostgreSQL-family containers: $count"
               if [ "$count" -eq 1 ]; then
-                if result=$(docker exec --user postgres "$containers" psql -X -U postgres -d postgres -Atc "SELECT CASE WHEN pg_is_in_recovery() THEN 'standby' ELSE 'primary' END, (SELECT count(*) FROM pg_stat_replication), (SELECT count(*) FROM pg_stat_replication WHERE sync_state IN ('sync','quorum'));" 2>/dev/null); then
+                if result=$(docker exec --user postgres "$containers" sh -c 'exec psql -X -w -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-postgres}" -Atc "$1"' sh "SELECT CASE WHEN pg_is_in_recovery() THEN 'standby' ELSE 'primary' END, (SELECT count(*) FROM pg_stat_replication), (SELECT count(*) FROM pg_stat_replication WHERE sync_state IN ('sync','quorum'));" 2>/dev/null); then
                   if [[ "$result" =~ ^(primary|standby)\|[0-9]+\|[0-9]+$ ]]; then
                     echo "WAREHOUSE_CHECK: container database role | replicas | synchronous replicas: $result"
                   fi
