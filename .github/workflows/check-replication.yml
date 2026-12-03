@@ -1,20 +1,21 @@
-name: Read-only warehouse database check
+name: AKBEL PostgreSQL maintenance
 on:
   push:
     branches: [ops/check-akbel-replication]
     paths: ['.github/workflows/check-replication.yml']
 permissions: {}
+concurrency: akbel-postgresql-maintenance
 jobs:
   inspect:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 6
     env:
       DEPLOY_HOST: 178.218.207.161
       DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
       DEPLOY_USER: ${{ vars.DEPLOY_USER }}
       DEPLOY_SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
     steps:
-      - name: Inspect PostgreSQL role and replication
+      - name: Enable logical WAL on the approved AKBEL VDS
         shell: bash
         run: |
           set -euo pipefail
@@ -25,13 +26,72 @@ jobs:
           port="${DEPLOY_PORT:-22}"
           ssh-keyscan -T 10 -p "$port" "$DEPLOY_HOST" > "$tmp/known_hosts" 2>/dev/null
           ssh -T -i "$tmp/key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/known_hosts" -p "$port" "$DEPLOY_USER@$DEPLOY_HOST" bash -s <<'REMOTE'
-          set -eu
+          set -euo pipefail
           containers=$(docker ps --format '{{.ID}} {{.Image}}' | awk 'tolower($2) ~ /postgres|timescale|postgis/ { print $1 }')
           count=$(printf '%s\n' "$containers" | awk 'NF {n++} END { print n+0 }')
           test "$count" -eq 1
-          level=$(docker exec --user postgres "$containers" sh -c 'exec psql -X -w -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-postgres}" -Atc "SHOW wal_level;"')
-          case "$level" in
-            minimal|replica|logical) printf 'AKBEL_WAL_LEVEL=%s\n' "$level" ;;
-            *) exit 1 ;;
+          sql() {
+            docker exec --user postgres "$containers" sh -c 'exec psql -X -w -v ON_ERROR_STOP=1 -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-postgres}" -Atc "$1"' sh "$1"
+          }
+          ready() {
+            curl --fail --silent --show-error --max-time 6 https://akbelim.com/readyz >/dev/null
+          }
+          ready
+          preflight=$(sql "SELECT current_setting('server_version_num')::int / 10000 = 16, NOT pg_is_in_recovery(), to_regclass('public.warehouse_state') IS NOT NULL, current_setting('max_replication_slots')::int > 0, current_setting('max_wal_senders')::int > 0;")
+          if [[ "$preflight" != 't|t|t|t|t' ]]; then
+            echo 'AKBEL_MAINTENANCE: database preflight failed; no change made'
+            exit 1
+          fi
+          original=$(sql 'SHOW wal_level;')
+          if [[ "$original" == logical ]]; then
+            echo 'AKBEL_MAINTENANCE: logical WAL already enabled'
+            exit 0
+          fi
+          test "$original" = replica
+          case "$(sql "SELECT source FROM pg_settings WHERE name = 'wal_level';")" in
+            'command line'|'environment variable'|'override') echo 'AKBEL_MAINTENANCE: startup override detected; no change made'; exit 1 ;;
           esac
+          restore_sql="ALTER SYSTEM RESET wal_level;"
+          if [[ "$(sql "SELECT coalesce(sourcefile LIKE '%/postgresql.auto.conf', false) FROM pg_settings WHERE name = 'wal_level';")" == t ]]; then
+            restore_sql="ALTER SYSTEM SET wal_level = 'replica';"
+          fi
+          wait_database() {
+            local target="$1"
+            for attempt in {1..12}; do
+              if [[ "$(sql 'SHOW wal_level;' 2>/dev/null)" == "$target" ]] &&
+                 [[ "$(sql 'SELECT count(*) >= 0 FROM public.warehouse_state;' 2>/dev/null)" == t ]]; then
+                return 0
+              fi
+              sleep 2
+            done
+            return 1
+          }
+          wait_site() {
+            for attempt in {1..6}; do
+              if ready; then return 0; fi
+              sleep 3
+            done
+            return 1
+          }
+          rollback() {
+            local code=$?
+            trap - EXIT
+            if [[ "$code" != 0 ]]; then
+              echo 'AKBEL_MAINTENANCE: verification failed; restoring original WAL setting'
+              if sql "$restore_sql" && docker restart --timeout 30 "$containers" >/dev/null &&
+                 wait_database replica && wait_site; then
+                echo 'AKBEL_MAINTENANCE: rollback verified'
+              else
+                echo 'AKBEL_MAINTENANCE: rollback not verified; operator intervention required'
+              fi
+            fi
+            exit "$code"
+          }
+          sql "ALTER SYSTEM SET wal_level = 'logical';"
+          trap rollback EXIT
+          docker restart --timeout 30 "$containers" >/dev/null
+          wait_database logical
+          wait_site
+          trap - EXIT
+          echo 'AKBEL_MAINTENANCE: logical WAL, warehouse table query, and site readiness verified'
           REMOTE
