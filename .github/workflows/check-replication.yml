@@ -78,7 +78,7 @@ jobs:
             trap - EXIT
             if [[ "$code" != 0 ]]; then
               echo 'AKBEL_MAINTENANCE: verification failed; restoring original WAL setting'
-              if sql "$restore_sql" && docker restart --timeout 30 "$containers" >/dev/null &&
+              if sql "$restore_sql" && docker restart "$containers" >/dev/null &&
                  wait_database replica && wait_site; then
                 echo 'AKBEL_MAINTENANCE: rollback verified'
               else
@@ -89,7 +89,7 @@ jobs:
           }
           sql "ALTER SYSTEM SET wal_level = 'logical';"
           trap rollback EXIT
-          docker restart --timeout 30 "$containers" >/dev/null
+          docker restart "$containers" >/dev/null
           wait_database logical
           wait_site
           trap - EXIT
