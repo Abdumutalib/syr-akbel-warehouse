@@ -1653,7 +1653,7 @@
             }),
           });
           const newStockKg = data.stockKg != null ? data.stockKg : currentStockKg;
-          setSaleStatus(`✅ Qaytarish yozildi${blockCount ? ` · ${numberFormat(blockCount)} blok` : ''}${salePhotoState.length ? ` · ${salePhotoState.length} rasm` : ''}. Qarz: ${numberFormat(data.debt)} so'm · Ombor: ${newStockKg != null ? numberFormat(newStockKg) : '-'} kg`);
+          if (!data.offline) setSaleStatus(`✅ Qaytarish yozildi${blockCount ? ` · ${numberFormat(blockCount)} blok` : ''}${salePhotoState.length ? ` · ${salePhotoState.length} rasm` : ''}. Qarz: ${numberFormat(data.debt)} so'm · Ombor: ${newStockKg != null ? numberFormat(newStockKg) : '-'} kg`);
         } else if (kgExpression) {
           const parsedKg = parseKgExpression(kgExpression);
           if (!parsedKg.ok) {
@@ -1679,7 +1679,7 @@
             }),
           });
           const newStockKg = data.stockKg != null ? data.stockKg : currentStockKg;
-          setSaleStatus(`✅ Savdo yozildi${blockCount ? ` · ${numberFormat(blockCount)} blok` : ''}${salePhotoState.length ? ` · ${salePhotoState.length} rasm` : ''}. Qarz: ${numberFormat(data.debt)} so'm · Ombor: ${newStockKg != null ? numberFormat(newStockKg) : '-'} kg`);
+          if (!data.offline) setSaleStatus(`✅ Savdo yozildi${blockCount ? ` · ${numberFormat(blockCount)} blok` : ''}${salePhotoState.length ? ` · ${salePhotoState.length} rasm` : ''}. Qarz: ${numberFormat(data.debt)} so'm · Ombor: ${newStockKg != null ? numberFormat(newStockKg) : '-'} kg`);
         } else {
           data = await apiFetch('/api/warehouse/customer-payment', {
             method: 'POST',
@@ -1696,7 +1696,7 @@
               })),
             }),
           });
-          setSaleStatus(`✅ To'lov yozildi${salePhotoState.length ? ` · ${salePhotoState.length} rasm` : ''}. Yangi qarz: ${numberFormat(data.debt)} so'm`);
+          if (!data.offline) setSaleStatus(`✅ To'lov yozildi${salePhotoState.length ? ` · ${salePhotoState.length} rasm` : ''}. Yangi qarz: ${numberFormat(data.debt)} so'm`);
         }
         saleKgExpressionEl.value = '';
         saleBlockCountEl.value = '';
@@ -1709,6 +1709,10 @@
         applyAutoSaleDate(true);
         clearSaleDraft();
         updateCalculatorPreview();
+        if (data.offline) {
+          setSaleStatus("Internet yo'q. Yozuv shu qurilmada saqlandi va server tasdig‘ini kutmoqda.");
+          return;
+        }
         await loadCustomers();
       } catch (error) {
         setSaleStatus(error.message, true);
