@@ -1,4 +1,4 @@
-const CACHE_NAME = 'akbel-cache-role-navigation-20261204';
+const CACHE_NAME = 'akbel-cache-report-navigation-20261204';
 const MAX_CACHE_ITEMS = 120;
 const CORE_ASSETS = [
   '/warehouse/assets/warehouse-api.js?v=audit-fixes',
