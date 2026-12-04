@@ -1114,12 +1114,13 @@ export async function handleWarehouseApiRoute(req, res, u, apiPath, deps) {
     if (!["cash", "transfer", "all"].includes(paymentType)) { sendApiJson(res, 400, { error: "Hisobot turi noto'g'ri" }); return true; }
     if (paymentType === "all" && !assertWarehouseAdmin(req, res)) return true;
     const requiredPermission = paymentType === "transfer" ? "transfer" : "cash";
-    if (!assertWarehouseOperator(req, res, {
+    const operator = assertWarehouseOperator(req, res, {
       allowAdmin: true,
       realm: "warehouse-accountant",
       permission: requiredPermission,
       message: "Hisobot sahifasi uchun ruxsat kerak",
-    })) {
+    });
+    if (!operator) {
       return true;
     }
     const { approved, pricing, handoffs } = readWarehouse((state) => {
@@ -1150,6 +1151,12 @@ export async function handleWarehouseApiRoute(req, res, u, apiPath, deps) {
       ok: true,
       paymentType,
       approved,
+      operator: {
+        role: operator.role,
+        username: operator.username,
+        fullName: operator.fullName,
+        permissions: Array.isArray(operator.permissions) ? operator.permissions : [],
+      },
       summary: summarizeApprovedTransactions(approved),
       handoffs,
       handoffSummary,
