@@ -128,7 +128,15 @@ test('hidden balances stay out of customer lists, history, and sale responses', 
 
 test('cash reports and public analytics cannot disclose transfer or company totals', () => fixture(async ({ request, links }) => {
   assert.equal((await request(api + 'approved?paymentType=all', { token: links.cash.token })).status, 401);
-  assert.equal((await request(api + 'approved?paymentType=cash', { token: links.cash.token })).status, 200);
+  const staffReport = await request(api + 'approved?paymentType=cash', { token: links.cash.token });
+  assert.equal(staffReport.status, 200);
+  assert.equal(staffReport.data.operator.role, 'seller');
+  assert.deepEqual(staffReport.data.operator.permissions, ['cash']);
+  for (const paymentType of ['cash', 'transfer', 'all']) {
+    const adminReport = await request(api + 'approved?paymentType=' + paymentType, { admin: true });
+    assert.equal(adminReport.status, 200);
+    assert.equal(adminReport.data.operator.role, 'admin');
+  }
   assert.equal((await request('/api/analytics/today')).status, 401);
   assert.equal((await request('/warehouse/api/analytics/trend')).status, 401);
   assert.equal((await request('/api/analytics/today', { admin: true })).status, 200);
