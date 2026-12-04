@@ -384,7 +384,28 @@
     const list = document.createElement("div");
     list.className = "warehouse-global-nav__list";
 
+    const permittedItems = NAV_ITEMS.filter((item) => hasPermission(profile, item.permissions));
+    const homePaths = {
+      admin: ["/warehouse/admin"],
+      seller: ["/warehouse/seller", "/warehouse/seller/sale/cash", "/warehouse/seller/sale/transfer"],
+      accountant: ["/warehouse/admin/cash", "/warehouse/admin/transfer"],
+    };
+    const home = (homePaths[profile?.role] || [])
+      .map((path) => permittedItems.find((item) => item.href === path))
+      .find(Boolean) || permittedItems[0];
+
+    if (home && home.href !== window.location.pathname) {
+      const homeLink = document.createElement("a");
+      homeLink.className = "warehouse-global-nav__link";
+      homeLink.href = buildHref(home.href);
+      homeLink.textContent = "Bosh sahifa";
+      list.appendChild(homeLink);
+    }
+
     for (const item of NAV_ITEMS) {
+      if (item === home && item.href !== window.location.pathname) {
+        continue;
+      }
       if (isSellerOnSalePage && ![
         "/warehouse/seller/sale/cash",
         "/warehouse/seller/sale/transfer",
