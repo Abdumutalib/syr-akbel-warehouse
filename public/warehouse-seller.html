@@ -586,9 +586,7 @@
       const credentials = pinAuth.getAuthCredentials ? pinAuth.getAuthCredentials() : null;
       const username = credentials && credentials.username ? credentials.username.trim() : usernameEl.value.trim();
       const password = credentials && credentials.password ? credentials.password : passwordEl.value;
-      if (!username || !password) {
-        throw new Error('Sotuvchi yoki admin username va password kiriting.');
-      }
+      if (!username || !password) return null;
       return 'Basic ' + btoa(username + ':' + password);
     }
 
@@ -1046,7 +1044,13 @@
       const authPanelElInner = document.getElementById('authPanel');
 
       if (!accessToken) {
-        // Linksiz: faqat "admin dan link so'rang" ko'rinadi
+        try {
+          await loadCustomers();
+          if (noLinkEl) noLinkEl.classList.add('hidden');
+          if (pinOnlyEl) pinOnlyEl.classList.add('hidden');
+          authPanelElInner.hidden = true;
+          return;
+        } catch {}
         if (noLinkEl) noLinkEl.classList.remove('hidden');
         if (pinOnlyEl) pinOnlyEl.classList.add('hidden');
         authPanelElInner.hidden = false;
